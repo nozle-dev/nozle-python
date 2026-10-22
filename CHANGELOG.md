@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- `plans()` follows `meta.next_page` and returns every plan (it sends `page` and `per_page=100`). Before, an organization with more than 100 plans lost the rest. It raises `NozleAPIError` after 100 pages. Same on `AsyncNozle`.
+
 ## 0.14.0 — 2026-10-22
 
 ### Added

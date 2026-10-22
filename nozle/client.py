@@ -142,15 +142,30 @@ class _BaseNozle(Resource[M]):
     @endpoint
     def plans(self) -> Steps[list[Plan]]:
         require_catalog_key(self.api_key)
-        payload = yield self._engine.call("plans", "GET", "/api/v1/plans")
-        if not isinstance(payload, Mapping):
-            raise NozleAPIError("plans", 200, "response was not a JSON object")
-        plans = payload.get("plans")
-        if plans is None:
-            plans = []
-        if not isinstance(plans, list):
-            raise NozleAPIError("plans", 200, "plans was not a list")
-        return cast(list[Plan], plans)
+        plans: list[Plan] = []
+        page = 1
+        for _ in range(_MAX_PLAN_PAGES):
+            payload = yield self._engine.call(
+                "plans",
+                "GET",
+                "/api/v1/plans",
+                params={"page": page, "per_page": _PLANS_PER_PAGE},
+            )
+            if not isinstance(payload, Mapping):
+                raise NozleAPIError("plans", 200, "response was not a JSON object")
+            items = payload.get("plans")
+            if items is None:
+                items = []
+            if not isinstance(items, list):
+                raise NozleAPIError("plans", 200, "plans was not a list")
+            plans.extend(cast(list[Plan], items))
+            meta = payload.get("meta")
+            next_page = meta.get("next_page") if isinstance(meta, Mapping) else None
+            # A next_page that does not advance would loop forever.
+            if not isinstance(next_page, int) or next_page <= page:
+                return plans
+            page = next_page
+        raise NozleAPIError("plans", 200, f"more than {_MAX_PLAN_PAGES} pages of plans")
 
     @endpoint
     def checkout(
@@ -832,6 +847,9 @@ class _BaseNozle(Resource[M]):
         self._sub_cache[customer_id] = external_id
         return external_id
 
+
+_PLANS_PER_PAGE = 100
+_MAX_PLAN_PAGES = 100
 
 class Nozle(_BaseNozle[Sync]):
     """Synchronous backend SDK for Nozle Engine and Core APIs."""

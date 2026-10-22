@@ -419,3 +419,20 @@ async def test_record_usage_is_awaited_and_raises_the_first_delivery_error() -> 
         )
     assert sent[0] == "/core/api/v1/subscriptions"
     assert sent.count("/engine/api/v1/cost-events") == 2
+
+
+async def test_plans_follow_every_page() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        query = dict(parse_qsl(urlsplit(str(request.url)).query))
+        assert query["per_page"] == "100"
+        page = int(query["page"])
+        start = (page - 1) * 100
+        return httpx.Response(
+            200,
+            json={
+                "plans": [{"code": f"p{i}"} for i in range(start, min(start + 100, 130))],
+                "meta": {"next_page": 2 if page == 1 else None},
+            },
+        )
+
+    assert len(await async_client(handler).plans()) == 130

@@ -921,3 +921,50 @@ def test_usage_track_reuses_its_timestamp_for_a_retry_of_the_same_key(
     assert stamps[0] == stamps[1]
     assert stamps[2] != stamps[0]
     assert stamps[3] == "2026-01-01T00:00:00Z"
+
+
+def _plan_pages(total: int, per_page: int = 100):
+    pages = -(-total // per_page)
+
+    def respond(request, context):  # type: ignore[no-untyped-def]
+        page = int(request.qs["page"][0])
+        assert request.qs["per_page"] == ["100"]
+        start = (page - 1) * per_page
+        return {
+            "plans": [{"code": f"p{i}"} for i in range(start, min(start + per_page, total))],
+            "meta": {"next_page": page + 1 if page < pages else None, "total_pages": pages},
+        }
+
+    return respond
+
+
+@pytest.mark.parametrize(("total", "calls"), [(130, 2), (100, 1), (0, 1)])
+def test_plans_follow_every_page(
+    requests_mock: requests_mock.Mocker, total: int, calls: int
+) -> None:
+    requests_mock.get("https://api.example/engine/api/v1/plans", json=_plan_pages(total))
+
+    plans = Nozle("sk_test", base_url="https://api.example/engine").plans()
+
+    assert len(plans) == total
+    assert len(requests_mock.request_history) == calls
+
+
+def test_plans_stop_when_next_page_does_not_advance(requests_mock: requests_mock.Mocker) -> None:
+    requests_mock.get(
+        "https://api.example/engine/api/v1/plans",
+        json={"plans": [{"code": "a"}], "meta": {"next_page": 1}},
+    )
+
+    assert len(Nozle("sk_test", base_url="https://api.example/engine").plans()) == 1
+    assert len(requests_mock.request_history) == 1
+
+
+def test_plans_raise_past_the_page_cap(requests_mock: requests_mock.Mocker) -> None:
+    requests_mock.get(
+        "https://api.example/engine/api/v1/plans",
+        json=lambda request, context: {"plans": [], "meta": {"next_page": int(request.qs["page"][0]) + 1}},
+    )
+
+    with pytest.raises(NozleAPIError, match="more than 100 pages"):
+        Nozle("sk_test", base_url="https://api.example/engine").plans()
