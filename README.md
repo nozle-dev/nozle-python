@@ -451,14 +451,11 @@ checkout = nozle.checkout(
     "pro_monthly",
     return_url="https://app.example.com/settings/billing",
     idempotency_key="checkout-customer-123-pro_monthly-v1",
-    # register_mandate=True,  # UPI AutoPay: the result also has customer_id,
-    #                         # recurring and mandate_max_amount_cents
 )
 # Invoice-based collection: nozle.checkout_invoice(invoice_id, idempotency_key=attempt_id)
 
 # Browser (after loading https://checkout.razorpay.com/v1/checkout.js):
 #   new Razorpay({key: key_id, order_id, amount: amount_cents, currency, handler}).open()
-# For a mandate also pass customer_id and recurring: "1".
 
 # Backend: verify what the handler returned, then poll until both statuses succeed.
 if checkout["type"] == "razorpay":
@@ -484,8 +481,8 @@ Authenticate the buyer and bind each `checkout_id` to that buyer before forwardi
 callbacks. Pass both scope fields to tie a call to one customer and subscription. Display
 success only when `status` and `fulfillment_status` are both `succeeded`; a browser callback
 or a pending debit is not proof that credits or subscriptions are available. Reuse your
-idempotency key when retrying creation. UPI AutoPay requires merchant enablement and
-explicit customer authorization; one-time card or UPI payments do not create a mandate.
+idempotency key when retrying creation. One-time card or UPI payments do not create a
+mandate; use auto-pay below.
 
 Provider failures raise `NozleAPIError`. `error.code` is the top-level code, and
 `error.has_code()` also matches the codes listed in `error_details`, for example
@@ -503,11 +500,39 @@ except NozleAPIError as error:
         raise
 ```
 
-**Manage payment method (Stripe only).** `manage_payment_method(customer_id, return_url)`
-returns `{"url", "expires_at", "provider": "stripe"}`; redirect the customer to `url` to add
-or replace their saved card. Razorpay customers pay each invoice by payment link, so for
-them it raises `NozleAPIError` (HTTP 422) where `error.has_code("razorpay_pays_by_link")`
-is true.
+**Auto-pay (save a payment method).** Pass `save_payment_method=True` to `checkout()` or
+`checkout_invoice()` to pay the first invoice and save the payment method for later invoices.
+With Razorpay the result is `{"type": "hosted", "payment_url", "checkout_id"}`: redirect the
+customer to `payment_url`, a Nozle page where they choose UPI, card or bank debit.
+`payment_methods` narrows the choice (default: the methods enabled on the payment
+connection). The provider page does not always send the customer back, so follow
+`checkout_status(checkout_id)` or the webhooks. A bank debit mandate can take a few working
+days to confirm; the subscription becomes active when its first invoice is paid.
+
+```python
+result = nozle.checkout(
+    "customer-123", "pro_monthly", return_url=return_url,
+    save_payment_method=True, payment_methods=["upi", "card"],  # payment_methods is optional
+)
+if result["type"] == "hosted":
+    redirect(result["payment_url"])
+
+# Saved methods: type (card | upi | bank_debit), status (pending | active | paused |
+# cancelled | rejected | inactive), max_amount_cents and expires_at. No card or bank details.
+methods = nozle.list_payment_methods("customer-123")
+```
+
+Nozle sends `payment_method.created`, `payment_method.updated` and `payment_method.deleted`
+webhooks whose `object` is the same `PaymentMethod`. Other error codes:
+`payment_method_not_enabled`, `customer_details_required`, `amount_exceeds_auto_pay_limit`
+and `no_payable_invoice`.
+
+**Manage payment method.** `manage_payment_method(customer_id, return_url, payment_methods=None)`
+returns `{"url", "expires_at", "provider"}`; redirect the customer to `url`: the Stripe
+billing page, or for Razorpay with auto-pay enabled Nozle's setup page. A Razorpay customer
+without auto-pay pays each invoice by payment link, so for them it raises `NozleAPIError`
+(HTTP 422) where `error.has_code("razorpay_pays_by_link")` and
+`error.has_code("auto_pay_not_enabled")` are true.
 
 See the [Stripe](https://docs.nozle.dev/integrations/stripe) and
 [Razorpay](https://docs.nozle.dev/integrations/razorpay) integration guides for connection

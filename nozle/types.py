@@ -212,6 +212,8 @@ class RazorpayCheckoutResult(_RazorpayCheckoutRequired, total=False):
     external_entity_id: str
     external_subscription_id: str
     expires_at: str
+    # Deprecated: auto-pay is set up on a hosted page (save_payment_method); the modal never
+    # registers a mandate any more.
     customer_id: str
     recurring: bool
     mandate_max_amount_cents: int
@@ -241,7 +243,10 @@ class _HostedCheckoutRequired(TypedDict):
 
 
 class HostedCheckoutResult(_HostedCheckoutRequired, total=False):
-    """A Razorpay payment link: redirect the customer to payment_url."""
+    """Redirect the customer to payment_url: a Razorpay payment link, or for a checkout with
+    save_payment_method Nozle's auto-pay setup page (the customer picks UPI, card or bank debit).
+    Follow it with checkout_status(checkout_id) or webhooks: the provider page does not always
+    send the customer back."""
 
     checkout_id: str
     amount_cents: int
@@ -268,16 +273,49 @@ CheckoutResult = Union[
 
 
 class ManagePaymentMethodResult(TypedDict):
-    """Stripe only: redirect the customer to `url`.
+    """Redirect the customer to `url`: the Stripe billing page, or for Razorpay with auto-pay
+    enabled Nozle's auto-pay setup page.
 
-    Razorpay customers pay each invoice by payment link, so for them
+    A Razorpay customer without auto-pay pays each invoice by payment link, so
     `manage_payment_method` raises `NozleAPIError` (HTTP 422) where
-    `has_code("razorpay_pays_by_link")` is true.
+    `has_code("razorpay_pays_by_link")` and `has_code("auto_pay_not_enabled")` are true.
     """
 
     url: str
     expires_at: Optional[str]
-    provider: Literal["stripe"]
+    provider: Literal["stripe", "razorpay"]
+
+
+AutoPayMethod = Literal["upi", "card", "bank_debit"]
+"""Auto-pay methods a customer can be offered."""
+
+PaymentMethodStatus = Literal["pending", "active", "paused", "cancelled", "rejected", "inactive"]
+"""`pending` until the provider confirms the mandate (bank debit can take a few working days)."""
+
+PaymentMethodEventType = Literal[
+    "payment_method.created", "payment_method.updated", "payment_method.deleted"
+]
+"""Webhook types whose `object` is a `PaymentMethod`."""
+
+
+class PaymentMethod(TypedDict):
+    """A saved payment method (an auto-pay mandate for Razorpay). Nozle keeps provider
+    references and mandate state only, never card, UPI or bank details. Also the `object` of
+    the `payment_method.*` webhooks."""
+
+    nozle_id: str
+    is_default: bool
+    type: str
+    """`card`, `upi` or `bank_debit`; other Stripe method types pass through unchanged."""
+    status: PaymentMethodStatus
+    max_amount_cents: Optional[int]
+    expires_at: Optional[str]
+    external_customer_id: Optional[str]
+    payment_provider_code: Optional[str]
+    payment_provider_name: Optional[str]
+    payment_provider_type: Optional[str]
+    provider_method_id: str
+    created_at: str
 
 
 class _CheckoutStatusRequired(TypedDict):

@@ -3,7 +3,18 @@ from __future__ import annotations
 import os
 import re
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, Optional, Union, cast
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Callable,
+    Dict,
+    List,
+    Mapping,
+    Optional,
+    Sequence,
+    Union,
+    cast,
+)
 from urllib.parse import quote
 
 import requests
@@ -31,6 +42,7 @@ from nozle.invoices import InvoicesNamespace
 from nozle.margin import MarginClient
 from nozle.track import track_steps
 from nozle.types import (
+    AutoPayMethod,
     CancellationPolicy,
     CancelSubscriptionResult,
     CanResult,
@@ -41,6 +53,7 @@ from nozle.types import (
     CustomerUsage,
     JSONMapping,
     ManagePaymentMethodResult,
+    PaymentMethod,
     PingResult,
     Plan,
     RazorpayVerification,
@@ -65,6 +78,24 @@ def _resolve_api_key(api_key: Optional[str]) -> str:
     if api_key is None:
         raise ValueError("Nozle: pass api_key or set the NOZLE_SECRET_KEY environment variable")
     return api_key
+
+
+def _add_auto_pay(
+    body: dict[str, Any],
+    save_payment_method: Optional[bool],
+    payment_methods: Optional[Sequence[AutoPayMethod]],
+) -> None:
+    """Auto-pay options are sent only when given, so the payment connection's defaults apply."""
+    if save_payment_method is not None:
+        if type(save_payment_method) is not bool:
+            raise NozleValidationError("save_payment_method must be a boolean")
+        body["save_payment_method"] = save_payment_method
+    if payment_methods is not None:
+        if isinstance(payment_methods, str) or not all(
+            isinstance(method, str) for method in payment_methods
+        ):
+            raise NozleValidationError("payment_methods must be a list of method names")
+        body["payment_methods"] = list(payment_methods)
 
 
 class _BaseNozle(Resource[M]):
@@ -165,7 +196,12 @@ class _BaseNozle(Resource[M]):
         external_entity_id: Optional[str] = None,
         subscription_id: Optional[str] = None,
         quote_id: Optional[str] = None,
+        save_payment_method: Optional[bool] = None,
+        payment_methods: Optional[Sequence[AutoPayMethod]] = None,
     ) -> Steps[CheckoutResult]:
+        """Create a checkout. `save_payment_method=True` also sets up auto-pay; with Razorpay the
+        result is `type: "hosted"` with `payment_url`, Nozle's page where the customer picks one of
+        `payment_methods` (default: the methods enabled on the payment connection)."""
         operation = "checkout"
         require_secret_key(self.api_key, operation)
         require_non_empty(customer_id, "customer_id", operation)
@@ -198,6 +234,8 @@ class _BaseNozle(Resource[M]):
                         idempotency_key=idempotency_key,
                         register_mandate=register_mandate,
                         external_entity_id=external_entity_id,
+                        save_payment_method=save_payment_method,
+                        payment_methods=payment_methods,
                     )
                 ),
             )
@@ -211,6 +249,8 @@ class _BaseNozle(Resource[M]):
         *,
         idempotency_key: Optional[str] = None,
         register_mandate: Optional[bool] = None,
+        save_payment_method: Optional[bool] = None,
+        payment_methods: Optional[Sequence[AutoPayMethod]] = None,
     ) -> Steps[CheckoutResult]:
         require_secret_key(self.api_key, "checkout_invoice")
         require_non_empty(invoice_id, "invoice_id", "checkout_invoice")
@@ -222,6 +262,8 @@ class _BaseNozle(Resource[M]):
                     {"invoice_id": invoice_id},
                     idempotency_key=idempotency_key,
                     register_mandate=register_mandate,
+                    save_payment_method=save_payment_method,
+                    payment_methods=payment_methods,
                 )
             ),
         )
@@ -233,11 +275,15 @@ class _BaseNozle(Resource[M]):
         return_url: Optional[str] = None,
         *,
         idempotency_key: Optional[str] = None,
+        payment_methods: Optional[Sequence[AutoPayMethod]] = None,
     ) -> Steps[ManagePaymentMethodResult]:
-        """Return a Stripe billing page `url` where the customer adds or replaces a payment method.
+        """Return the `url` where the customer adds or replaces a payment method: the Stripe
+        billing page, or for Razorpay with auto-pay enabled Nozle's auto-pay setup page, which
+        offers `payment_methods` (default: the methods enabled on the payment connection).
 
-        Stripe only. For a Razorpay customer (who pays each invoice by payment link) this
-        raises `NozleAPIError` with HTTP 422 and `has_code("razorpay_pays_by_link")`.
+        A Razorpay customer without auto-pay pays each invoice by payment link: this raises
+        `NozleAPIError` with HTTP 422, `has_code("razorpay_pays_by_link")` and
+        `has_code("auto_pay_not_enabled")`.
         """
         operation = "manage_payment_method"
         require_secret_key(self.api_key, operation)
@@ -246,11 +292,13 @@ class _BaseNozle(Resource[M]):
         if idempotency_key is not None:
             validate_idempotency_key(idempotency_key, operation)
             headers = {"Idempotency-Key": idempotency_key}
+        body: dict[str, Any] = {"return_url": return_url} if return_url else {}
+        _add_auto_pay(body, None, payment_methods)
         payload = yield self._engine.call(
             operation,
             "POST",
             f"/api/v1/customers/{quote(customer_id, safe='')}/payment-method/manage",
-            json_body={"return_url": return_url} if return_url else None,
+            json_body=body or None,
             headers=headers,
         )
         if not isinstance(payload, Mapping) or not isinstance(
@@ -258,6 +306,24 @@ class _BaseNozle(Resource[M]):
         ):
             raise NozleAPIError(operation, 200, "response had no manage_payment_method")
         return cast(ManagePaymentMethodResult, payload["manage_payment_method"])
+
+    @endpoint
+    def list_payment_methods(self, customer_id: str) -> Steps[list[PaymentMethod]]:
+        """The customer's saved payment methods: type, status and mandate terms, never card or
+        bank details."""
+        operation = "list_payment_methods"
+        require_secret_key(self.api_key, operation)
+        require_non_empty(customer_id, "customer_id", operation)
+        # shortcut: first page only (Core returns up to 100); add paging if a customer holds more.
+        payload = yield self._engine.call(
+            operation, "GET", f"/api/v1/customers/{quote(customer_id, safe='')}/payment-methods"
+        )
+        if not isinstance(payload, Mapping):
+            raise NozleAPIError(operation, 200, "response was not a JSON object")
+        methods = payload.get("payment_methods") or []
+        if not isinstance(methods, list):
+            raise NozleAPIError(operation, 200, "payment_methods was not a list")
+        return cast(list[PaymentMethod], methods)
 
     @endpoint
     def verify_checkout(
@@ -392,6 +458,8 @@ class _BaseNozle(Resource[M]):
         idempotency_key: Optional[str] = None,
         register_mandate: Optional[bool] = None,
         external_entity_id: Optional[str] = None,
+        save_payment_method: Optional[bool] = None,
+        payment_methods: Optional[Sequence[AutoPayMethod]] = None,
     ) -> Steps[Any]:
         headers = None
         if idempotency_key is not None:
@@ -401,6 +469,7 @@ class _BaseNozle(Resource[M]):
             if type(register_mandate) is not bool:
                 raise NozleValidationError("register_mandate must be a boolean")
             body["register_mandate"] = register_mandate
+        _add_auto_pay(body, save_payment_method, payment_methods)
         if external_entity_id is not None:
             body["external_entity_id"] = external_entity_id
         return (

@@ -37,6 +37,7 @@ UNIVERSAL: Dict[str, Any] = {
     "meta": {},
     "invoice": {"lago_id": "inv_1", "file_url": "https://files.example/inv.pdf"},
     "alert": {"code": "a1"},
+    "payment_methods": [],
     "manage_payment_method": {
         "url": "https://billing.stripe.com/x",
         "expires_at": None,
@@ -82,6 +83,9 @@ CALLS: List[Callable[[Any], Any]] = [
     lambda n: n.checkout("cust", "pro", "https://app.example/b", idempotency_key="k1"),
     lambda n: n.checkout_invoice("inv_1", register_mandate=True),
     lambda n: n.manage_payment_method("cust", "https://app.example/b", idempotency_key="m1"),
+    lambda n: n.manage_payment_method("cust", payment_methods=["upi"]),
+    lambda n: n.checkout("cust", "pro", save_payment_method=True, payment_methods=["card"]),
+    lambda n: n.list_payment_methods("cust"),
     lambda n: n.checkout_status("chk_1", customer_id="cust", subscription_id="sub_1"),
     lambda n: n.verify_checkout(
         "chk_1",

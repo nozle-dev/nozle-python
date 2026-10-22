@@ -99,3 +99,23 @@ def test_pkcs1_and_spki_keys_parse_to_the_same_numbers() -> None:
     n, e = _rsa_public_key(spki)
     assert (n, e) == _rsa_public_key(pkcs1)
     assert e == 65537 and n.bit_length() == 2048
+
+
+def test_payment_method_event_carries_the_neutral_fields() -> None:
+    import hashlib
+    import hmac
+
+    body = json.dumps(
+        {
+            "webhook_type": "payment_method.updated",
+            "object_type": "payment_method",
+            "organization_id": "org_1",
+            "payment_method": {"nozle_id": "pm_1", "type": "bank_debit", "status": "active"},
+        }
+    ).encode()
+    signature = base64.b64encode(hmac.new(b"key", body, hashlib.sha256).digest()).decode()
+    event = client().webhooks.verify(body, headers(signature, "hmac"), hmac_key="key")
+    assert event.type == "payment_method.updated"
+    assert event.object_type == "payment_method"
+    assert event.object["type"] == "bank_debit"
+    assert event.object["status"] == "active"

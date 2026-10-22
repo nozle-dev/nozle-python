@@ -220,3 +220,101 @@ def test_manage_payment_method_raises_razorpay_pays_by_link() -> None:
             client.manage_payment_method("cust")
     assert raised.value.status_code == 422
     assert raised.value.has_code("razorpay_pays_by_link")
+
+
+SETUP_PAGE = {
+    "type": "hosted",
+    "payment_url": "https://api.nozle.app/core/payment_methods/setup?token=signed",
+    "checkout_id": "checkout-1",
+    "amount_cents": 1000,
+    "currency": "INR",
+}
+
+
+def test_checkout_sends_auto_pay_options_only_when_given() -> None:
+    client = Nozle("sk_test", base_url="https://engine.example")
+    with requests_mock.Mocker() as mock:
+        route = mock.post("https://engine.example/api/v1/checkout", json=SETUP_PAGE)
+        result = client.checkout(
+            "customer",
+            "pro",
+            "https://app.example/back",
+            save_payment_method=True,
+            payment_methods=("upi", "bank_debit"),
+        )
+        assert result == SETUP_PAGE
+        assert route.last_request.json() == {
+            "customer_id": "customer",
+            "plan_code": "pro",
+            "return_url": "https://app.example/back",
+            "save_payment_method": True,
+            "payment_methods": ["upi", "bank_debit"],
+        }
+        client.checkout_invoice("invoice-1", save_payment_method=False)
+        assert route.last_request.json() == {
+            "invoice_id": "invoice-1",
+            "save_payment_method": False,
+        }
+        client.checkout("customer", "pro")
+        assert route.last_request.json() == {"customer_id": "customer", "plan_code": "pro"}
+        for bad in ({"save_payment_method": "yes"}, {"payment_methods": "upi"}):
+            with pytest.raises(NozleValidationError):
+                client.checkout("customer", "pro", **bad)  # type: ignore[arg-type]
+        assert route.call_count == 3
+
+
+def test_manage_payment_method_returns_the_auto_pay_setup_page() -> None:
+    client = Nozle("sk_test", base_url="https://engine.example", max_retries=0)
+    url = "https://engine.example/api/v1/customers/cust/payment-method/manage"
+    page = {
+        "url": "https://api.nozle.app/core/payment_methods/setup?token=s",
+        "expires_at": "2026-10-23T00:00:00Z",
+        "provider": "razorpay",
+    }
+    with requests_mock.Mocker() as mock:
+        route = mock.post(url, json={"manage_payment_method": page})
+        assert client.manage_payment_method("cust", payment_methods=["card"]) == page
+        assert route.last_request.json() == {"payment_methods": ["card"]}
+        mock.post(
+            url,
+            status_code=422,
+            json={
+                "code": "validation_errors",
+                "error_details": {
+                    "base": ["razorpay_pays_by_link"],
+                    "auto_pay": ["auto_pay_not_enabled"],
+                },
+            },
+        )
+        with pytest.raises(NozleAPIError) as raised:
+            client.manage_payment_method("cust")
+    assert raised.value.has_code("auto_pay_not_enabled")
+
+
+def test_list_payment_methods_reads_the_engine_customer_route() -> None:
+    client = Nozle("sk_test", base_url="https://engine.example/")
+    method = {
+        "nozle_id": "pm-1",
+        "is_default": True,
+        "type": "bank_debit",
+        "status": "pending",
+        "max_amount_cents": 500000,
+        "expires_at": "2036-10-22T00:00:00Z",
+        "external_customer_id": "cust/1",
+        "payment_provider_code": "rzp",
+        "payment_provider_name": "Razorpay",
+        "payment_provider_type": "razorpay",
+        "provider_method_id": "token_1",
+        "created_at": "2026-10-22T00:00:00Z",
+    }
+    url = "https://engine.example/api/v1/customers/cust%2F1/payment-methods"
+    with requests_mock.Mocker() as mock:
+        route = mock.get(url, json={"payment_methods": [method], "meta": {}})
+        assert client.list_payment_methods("cust/1") == [method]
+        assert route.last_request.headers["Authorization"] == "Bearer sk_test"
+        mock.get(url, json={"meta": {}})
+        assert client.list_payment_methods("cust/1") == []
+    with pytest.raises(NozleAuthenticationError):
+        Nozle("pk_browser").list_payment_methods("cust")
+    with pytest.raises(NozleValidationError):
+        client.list_payment_methods("")

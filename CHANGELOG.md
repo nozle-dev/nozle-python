@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Added
+
+- Auto-pay. `checkout()` and `checkout_invoice()` take `save_payment_method` and `payment_methods` (`"upi"`, `"card"`, `"bank_debit"`); each is sent only when given. With Razorpay the result is `{"type": "hosted", "payment_url", "checkout_id"}`, where `payment_url` is Nozle's setup page where the customer chooses a method. `manage_payment_method(..., payment_methods=None)` returns that page (`provider: "razorpay"`) for a Razorpay customer whose connection has auto-pay; without auto-pay it still raises 422 `razorpay_pays_by_link`, now also with `auto_pay_not_enabled`. New `list_payment_methods(customer_id)` returns the customer's saved payment methods (`type`, `status`, `max_amount_cents`, `expires_at`, provider references; never card or bank details). New types `AutoPayMethod`, `PaymentMethod`, `PaymentMethodStatus` and `PaymentMethodEventType` (`payment_method.created`, `payment_method.updated`, `payment_method.deleted`). Same on `AsyncNozle`. Needs the Engine with `GET /api/v1/customers/{id}/payment-methods` and the auto-pay forwarding.
+
+### Deprecated
+
+- `RazorpayCheckoutResult` `customer_id`, `recurring` and `mandate_max_amount_cents`: the Razorpay modal no longer registers a mandate; use `save_payment_method`.
+
 ## 0.14.0 — 2026-10-22
 
 ### Added
